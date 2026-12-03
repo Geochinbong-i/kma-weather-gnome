@@ -30,9 +30,16 @@ export function kstMs(date, time = '0000') {
 
 // ── 발표 시각 ──────────────────────────────────────────
 
-// 실황: 매시 정시 발표, 40분 뒤 조회 가능.
+// 실황: 매시 정시 관측, 10분 뒤 조회 가능(5분 여유). 아직 없으면 prevNcstBase 로 한 시간 전.
+// 왜: 40분을 빼던 때는 비가 시작돼도 최대 1시간 넘게 "흐림"으로 보였다(2026-12-03 실측: 11시 관측은 비인데 화면은 10시 관측).
+// 값: 11시 관측이 11:12 에 조회됨(2026-12-03 실측).
 export function ncstBase(ms) {
-    const t = kst(ms - 40 * 60000);
+    const t = kst(ms - 15 * 60000);
+    return {date: t.date, time: `${pad(t.hour)}00`};
+}
+
+export function prevNcstBase(base) {
+    const t = kst(kstMs(base.date, base.time) - 3600000);
     return {date: t.date, time: `${pad(t.hour)}00`};
 }
 
@@ -69,6 +76,13 @@ export function midTmFc(ms) {
     if (t.hour >= 6)
         return `${t.date}0600`;
     return `${kst(ms - 20 * 60000 - DAY_MS).date}1800`;
+}
+
+// 바로 전 중기 발표(12시간 전).
+// 함정: 06시 발표본이 비어 있는 날이 있다(2026-12-02 · 12-03 모두 06시 NO_DATA, 전날 18시는 있음) — 그때 이것으로 다시 받는다.
+export function prevMidTmFc(tmFc) {
+    const t = kst(kstMs(tmFc.slice(0, 8), tmFc.slice(8)) - 12 * 3600000);
+    return `${t.date}${pad(t.hour)}00`;
 }
 
 // ── 해 · 밤 ────────────────────────────────────────────

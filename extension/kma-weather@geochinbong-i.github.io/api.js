@@ -77,8 +77,13 @@ export class Client {
             `&base_date=${base.date}&base_time=${base.time}&nx=${r.x}&ny=${r.y}`, key);
     }
 
-    ncst(r, now, key) {
-        return this._vil('getUltraSrtNcst', 20, L.ncstBase(now), r, key);
+    // 이번 시각 관측이 아직 없으면(자료 없음) 한 시간 전 관측. 돌려주는 항목의 baseTime 이 실제 관측 시각이다.
+    async ncst(r, now, key) {
+        const base = L.ncstBase(now);
+        const items = await this._vil('getUltraSrtNcst', 20, base, r, key);
+        if (items.some(i => i.category === 'T1H'))
+            return items;
+        return this._vil('getUltraSrtNcst', 20, L.prevNcstBase(base), r, key);
     }
 
     usfcst(r, now, key) {
@@ -96,6 +101,19 @@ export class Client {
 
     midLand(r, tmFc, key) {
         return this._get(`${MID}getMidLandFcst?dataType=JSON&pageNo=1&numOfRows=10&regId=${r.land}&tmFc=${tmFc}`, key);
+    }
+
+    // 중기 기온 + 날씨를 같은 발표본으로. 이번 발표가 비어 있으면 바로 전 발표(12시간 전)로 한 번 더.
+    // 불변: ta · land 는 늘 같은 tmFc — buildDaily 가 tmFc 로 며칠 뒤인지 센다.
+    // 값: older = 전 발표본을 썼는지(앱은 이때 1시간 뒤 다시 확인한다).
+    async mid(r, now, key) {
+        const want = L.midTmFc(now);
+        for (const tmFc of [want, L.prevMidTmFc(want)]) {
+            const [ta, land] = await Promise.all([this.midTa(r, tmFc, key), this.midLand(r, tmFc, key)]);
+            if (ta.length && land.length)
+                return {tmFc, ta, land, older: tmFc !== want};
+        }
+        return {tmFc: want, ta: [], land: [], older: true};
     }
 
     // 전국 현재 특보 한 번에(약 80줄) — 우리 구역은 L.warnings 로 거른다.
@@ -116,6 +134,42 @@ export class Client {
     air(r, key) {
         return this._get(`${AIR}getCtprvnRltmMesureDnsty?returnType=json&numOfRows=300&pageNo=1&ver=1.3` +
             `&sidoName=${encodeURIComponent(r.air)}`, key);
+    }
+}
+
+// ── 위젯 → 앱 공유 캐시 ──────────────────────────────────
+// 왜: 위젯을 눌러 앱을 열면 위젯이 방금 받은 실황 · 예보 · 특보 · 대기질을 앱이 다시 받고 있었다(앱 첫 화면이 늦고 호출이 겹침).
+// 불변: 키는 넣지 않는다 — 받은 자료(items)와 지역 이름 · 받은 시각만.
+export const SHARED_PATH = GLib.build_filenamev([GLib.get_user_cache_dir(), 'kma-weather', 'latest.json']);
+
+export function writeShared(obj) {
+    try {
+        GLib.mkdir_with_parents(GLib.path_get_dirname(SHARED_PATH), 0o700);
+        const bytes = new GLib.Bytes(new TextEncoder().encode(JSON.stringify(obj)));
+        // 함정: GNOME Shell 안에서는 동기 쓰기가 화면을 멈출 수 있어 비동기로.
+        Gio.File.new_for_path(SHARED_PATH).replace_contents_bytes_async(bytes, null, false,
+            Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null, (f, res) => {
+                try {
+                    f.replace_contents_finish(res);
+                } catch (e) {
+                    console.log(`[kma-weather] 공유 캐시 쓰기 실패: ${e.message}`);
+                }
+            });
+    } catch (e) {
+        console.log(`[kma-weather] 공유 캐시 쓰기 실패: ${e.message}`);
+    }
+}
+
+// 같은 지역이고 maxAgeMs 안에 받은 것만. 아니면 null.
+export function readShared(region, now, maxAgeMs) {
+    try {
+        const [ok, bytes] = GLib.file_get_contents(SHARED_PATH);
+        if (!ok)
+            return null;
+        const s = JSON.parse(new TextDecoder().decode(bytes));
+        return s?.v === 1 && s.region === region && now - s.at >= 0 && now - s.at < maxAgeMs ? s : null;
+    } catch (e) {
+        return null;
     }
 }
 

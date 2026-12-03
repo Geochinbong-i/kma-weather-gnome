@@ -26,6 +26,8 @@ const EXT_SCHEMAS = GLib.build_filenamev([GLib.get_user_data_dir(), 'gnome-shell
 const HERE = GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]);
 const ICONS = GLib.build_filenamev([HERE, 'icons']);
 const REFRESH_S = 600;
+// 값: 위젯이 받은 자료를 앱이 그대로 쓰는 한도(api.js readShared). 위젯은 메뉴를 열 때 10분 넘었으면 새로 받는다.
+const SHARED_MAX_MS = 10 * 60000;
 const TICK_MS = 50;              // 큰 아이콘 장면 바꾸기(20장/초)
 const SNAPSHOT = GLib.getenv('KMA_APP_SNAPSHOT');
 // 출처: 에어코리아 약관 제7조 — 자료 출처(환경부/한국환경공단) 표기 의무. 창 맨 아래 한 줄로 늘 보이게 둔다.
@@ -177,7 +179,7 @@ class WeatherWindow {
         head.pack_start(this.locBtn);
         this.spinner = new Gtk.Spinner();
         const refresh = new Gtk.Button({icon_name: 'view-refresh-symbolic', tooltip_text: '새로고침'});
-        refresh.connect('clicked', () => this.refresh());
+        refresh.connect('clicked', () => this.refresh(true));
         head.pack_end(refresh);
         head.pack_end(this.spinner);
         view.add_top_bar(head);
@@ -530,12 +532,14 @@ class WeatherWindow {
         this.newsNote.label = tm ? `기상청 ${tm.slice(8, 10)}:${tm.slice(10, 12)} 발표` : '';
     }
 
-    async refresh() {
+    // force = 새로고침 단추: 위젯 공유 캐시를 건너뛰고 직접 받는다.
+    async refresh(force = false) {
         if (this.closed)
             return;
         // 코드 리뷰: 받는 중에 지역을 바꾸면 끝난 뒤 한 번 더(예전엔 그냥 버려 10분 동안 옛 지역이 보였다)
         if (this.busy) {
             this.pending = true;
+            this.pendingForce ||= force;
             return;
         }
         const key = A.readKey();
@@ -547,7 +551,6 @@ class WeatherWindow {
         const r = this.region();
         this.locLabel.label = r.n;
         const now = Date.now();
-        const tmFc = L.midTmFc(now);
         const t = L.kst(now);
         const today = `${t.date.slice(0, 4)}-${t.date.slice(4, 6)}-${t.date.slice(6, 8)}`;
         const missing = [];
@@ -559,15 +562,20 @@ class WeatherWindow {
         try {
             const vb = L.vilageBase(now);
             const eb = L.extremesBase(now);
-            const [ncst, usfcst, vil, ext, ta, land, warn, air, sit, af] = await Promise.all([
-                soft('실황', this.client.ncst(r, now, key)),
-                soft('초단기', this.client.usfcst(r, now, key)),
-                soft('단기', this.client.vilage(r, vb, key)),
-                soft('오늘 최고 · 최저', this.client.vilage(r, eb, key)),
-                this._cached('midTa', `${r.ta}/${tmFc}`, 12 * 3600000, () => soft('중기 기온', this.client.midTa(r, tmFc, key))),
-                this._cached('midLand', `${r.land}/${tmFc}`, 12 * 3600000, () => soft('중기 날씨', this.client.midLand(r, tmFc, key))),
-                soft('특보', this.client.warnings(key)),
-                soft('대기질', this.client.air(r, key)),
+            // 위젯이 10분 안에 같은 지역으로 받은 것은 그대로 쓴다(api.js readShared). 단기 · 최고최저는 발표본까지 같아야.
+            const sh = force ? null : A.readShared(r.n, now, SHARED_MAX_MS);
+            const shared = (v, fetch) => (v ? Promise.resolve(v) : fetch());
+            const same = (x, b) => (x && x.base === `${b.date}${b.time}` && x.items.length ? x.items : null);
+            const [ncst, usfcst, vil, ext, mid, warn, air, sit, af] = await Promise.all([
+                shared(sh?.ncst?.length && sh.ncst, () => soft('실황', this.client.ncst(r, now, key))),
+                shared(sh?.usfcst?.length && sh.usfcst, () => soft('초단기', this.client.usfcst(r, now, key))),
+                shared(same(sh?.vilage, vb), () => soft('단기', this.client.vilage(r, vb, key))),
+                shared(same(sh?.extremes, eb), () => soft('오늘 최고 · 최저', this.client.vilage(r, eb, key))),
+                // 값: 원하는 발표본이면 12시간, 전 발표본으로 대신했으면 1시간 뒤 다시 확인
+                this._cached('mid', `${r.ta}/${r.land}/${L.midTmFc(now)}`, d => (d.older ? 3600000 : 12 * 3600000),
+                    () => soft('중기', this.client.mid(r, now, key))),
+                shared(sh?.warn, () => soft('특보', this.client.warnings(key))),
+                shared(sh?.air, () => soft('대기질', this.client.air(r, key))),
                 this._cached('situation', `${r.stn}`, 3600000, () => soft('기상 개황', this.client.situation(r, key))),
                 this._cached('airForecast', today, 3600000, () => soft('미세먼지 예보', this.client.airForecast(today, key))),
             ]);
@@ -603,11 +611,14 @@ class WeatherWindow {
             this.hours = L.buildHourly({usfcst: usfcst ?? [], vilage: vil ?? [], now, lat: r.lat, lon: r.lon});
             this.graph.content_width = Math.max(COL_W, this.hours.length * COL_W);
             this.graph.queue_draw();
-            this._fillDaily(L.buildDaily({vilage: vil ?? [], extremes: ext ?? [], midTa: ta ?? [], midLand: land ?? [], tmFc, now}));
+            const tmFc = mid?.tmFc ?? L.midTmFc(now);
+            this._fillDaily(L.buildDaily({vilage: vil ?? [], extremes: ext ?? [], midTa: mid?.ta ?? [], midLand: mid?.land ?? [], tmFc, now}));
             this._fillAir(air ? L.pickAir(air, r.st) : null, r);
             this._fillNews(sit?.[0] ?? null, af ? L.airForecast(af, r.air, today) : null);
-            const nb = L.ncstBase(now);
-            this.issued.label = `${nb.time.slice(0, 2)}:00 실황\n${vb.time.slice(0, 2)}시 단기 · ${tmFc.slice(8, 10)}시 중기`;
+            // 실제로 받은 발표 시각을 적는다(실황은 한 시간 전 것, 중기는 전 발표본일 수 있다)
+            const nbTime = String(ncst?.[0]?.baseTime ?? L.ncstBase(now).time);
+            const midDay = tmFc.slice(0, 8) === t.date ? '' : '어제 ';
+            this.issued.label = `${nbTime.slice(0, 2)}:00 실황\n${vb.time.slice(0, 2)}시 단기 · ${midDay}${tmFc.slice(8, 10)}시 중기`;
             this.note.label = missing.length ? `받지 못함: ${missing.join(', ')} — 새로고침을 눌러 보십시오.` : '';
             this.note.visible = missing.length > 0;
             if (SNAPSHOT)
@@ -616,18 +627,21 @@ class WeatherWindow {
             this.busy = false;
             this.spinner.stop();
             if (this.pending && !this.closed) {
+                const f = this.pendingForce;
                 this.pending = false;
-                this.refresh();
+                this.pendingForce = false;
+                this.refresh(f);
             }
         }
     }
 
     // 코드 리뷰: 하루 두 번(06 · 18시)만 바뀌는 중기예보, 몇 시간 간격인 기상 개황 · 미세먼지 예보는 10분마다 다시 받지 않는다.
-    // 값: 중기 = 같은 지역 · 같은 발표(tmFc)면 그대로, 개황 · 미세먼지 예보 = 같은 지역이면 1시간.
+    // 값: 중기 = 같은 지역 · 같은 발표(tmFc)면 그대로(ttlMs 는 받은 자료에 따라 정하는 함수일 수 있다), 개황 · 미세먼지 예보 = 같은 지역이면 1시간.
     _cached(name, key, ttlMs, fetch) {
         this.cache ??= new Map();
         const c = this.cache.get(name);
-        if (c && c.key === key && Date.now() - c.at < ttlMs)
+        const ttl = c && (typeof ttlMs === 'function' ? ttlMs(c.data) : ttlMs);
+        if (c && c.key === key && Date.now() - c.at < ttl)
             return Promise.resolve(c.data);
         return fetch().then(data => {
             if (data)

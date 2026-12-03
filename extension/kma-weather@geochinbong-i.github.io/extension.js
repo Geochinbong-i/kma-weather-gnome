@@ -380,6 +380,9 @@ export default class KmaWeatherExtension extends Extension {
             };
             this._failed = false;
             this._setState('정상');
+            // 앱이 열릴 때 같은 자료를 다시 받지 않게(api.js readShared). 받지 못한 특보 · 대기질은 null — 앱이 직접 받는다.
+            A.writeShared({v: 1, region: r.n, at: now, ncst, usfcst,
+                vilage: this._vilage ?? null, extremes: this._extremes ?? null, warn: warn ?? null, air: air ?? null});
         } catch (e) {
             if (A.isCancelled(e))
                 return;

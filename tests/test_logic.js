@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // 쓰는 법: gjs -m tests/test_logic.js tests/fixture.json
-// 기대값: 발표 시각은 sugar_live weather.py 규칙(40·45·10분 빼기, 02:10 전 어제 23시)을 손으로 계산한 값.
+// 기대값: 발표 시각은 sugar_live weather.py 규칙(15·45·10분 빼기 — 실황은 2026-12-03 에 40분에서 15분으로, 02:10 전 어제 23시)을 손으로 계산한 값.
 import GLib from 'gi://GLib';
 import * as L from '../extension/kma-weather@geochinbong-i.github.io/logic.js';
 import {programArgs, exit} from 'system';
@@ -16,8 +16,11 @@ function eq(name, got, want) {
 const at = (y, mo, d, h, mi) => Date.UTC(y, mo - 1, d, h - 9, mi);
 
 eq('실황 13:57', L.ncstBase(at(2026, 11, 25, 13, 57)), {date: '20261125', time: '1300'});
-eq('실황 14:39', L.ncstBase(at(2026, 11, 25, 14, 39)), {date: '20261125', time: '1300'});
-eq('실황 00:20 → 어제 23시', L.ncstBase(at(2026, 11, 25, 0, 20)), {date: '20261124', time: '2300'});
+eq('실황 14:39', L.ncstBase(at(2026, 11, 25, 14, 39)), {date: '20261125', time: '1400'});
+eq('실황 14:12 → 아직 13시', L.ncstBase(at(2026, 11, 25, 14, 12)), {date: '20261125', time: '1300'});
+eq('실황 한 시간 전 00시 → 어제 23시', L.prevNcstBase({date: '20261201', time: '0000'}), {date: '20261130', time: '2300'});
+eq('실황 00:20 → 오늘 00시', L.ncstBase(at(2026, 11, 25, 0, 20)), {date: '20261125', time: '0000'});
+eq('실황 00:12 → 어제 23시', L.ncstBase(at(2026, 11, 25, 0, 12)), {date: '20261124', time: '2300'});
 eq('초단기 13:57(13:45부터 13:30 발표분)', L.usfcstBase(at(2026, 11, 25, 13, 57)), {date: '20261125', time: '1330'});
 eq('초단기 13:40 → 12:30 발표분', L.usfcstBase(at(2026, 11, 25, 13, 40)), {date: '20261125', time: '1230'});
 eq('초단기 14:15', L.usfcstBase(at(2026, 11, 25, 14, 15)), {date: '20261125', time: '1330'});
@@ -32,6 +35,8 @@ eq('중기 13:57 → 오늘 06시', L.midTmFc(at(2026, 11, 25, 13, 57)), '202611
 eq('중기 18:10 → 아직 06시', L.midTmFc(at(2026, 11, 25, 18, 10)), '202611250600');
 eq('중기 18:30 → 오늘 18시', L.midTmFc(at(2026, 11, 25, 18, 30)), '202611251800');
 eq('중기 05:00 → 어제 18시', L.midTmFc(at(2026, 11, 25, 5, 0)), '202611241800');
+eq('중기 전 발표 06시 → 어제 18시', L.prevMidTmFc('202612030600'), '202612021800');
+eq('중기 전 발표 18시 → 오늘 06시', L.prevMidTmFc('202612031800'), '202612030600');
 
 eq('비가 구름을 이김', L.condition('3', '1', '0', false).text, '비');
 eq('낙뢰가 가장 먼저', L.condition('1', '1', '1', false).text, '뇌우');
